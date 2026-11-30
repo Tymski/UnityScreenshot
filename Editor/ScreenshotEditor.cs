@@ -1,37 +1,56 @@
+using System;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace Tymski
 {
+    // Editor window for capturing Game View screenshots in Unity 6.
     public class Screenshot : EditorWindow
     {
-        private const string EDITOR_PREF_KEY = "Tymski.Screenshot";
+        private const string DIRECTORY_PREF_KEY = "Tymski.Screenshot.Directory";
+        private const string DEFAULT_DIRECTORY = "Screenshots";
         private const string MENU_PATH = "Tools/Tymski/Screenshots/";
-        [SerializeField, HideInInspector] private static string directory = "Screenshots/";
+
+        // Stores the active output folder across menu actions and window redraws.
+        private static string directory = DEFAULT_DIRECTORY;
+
+        // Tracks the most recently captured screenshot file path.
         private static string latestScreenshotPath = "";
-        private bool initDone = false;
-        private GUIStyle BigText;
-        private GUIStyle RichText;
-        private GUIStyle BigButton;
 
-        void InitStyles()
+        private bool stylesInitialized = false;
+        private GUIStyle bigTextStyle;
+        private GUIStyle richTextStyle;
+        private GUIStyle bigButtonStyle;
+
+        private void OnEnable()
         {
-            initDone = true;
+            // Load saved directory path from EditorPrefs.
+            directory = EditorPrefs.GetString(DIRECTORY_PREF_KEY, DEFAULT_DIRECTORY);
+        }
 
-            BigText = new GUIStyle(GUI.skin.label)
+        private void OnDisable()
+        {
+            // Save current directory path before the window unloads.
+            EditorPrefs.SetString(DIRECTORY_PREF_KEY, directory);
+        }
+
+        private void InitStyles()
+        {
+            stylesInitialized = true;
+
+            bigTextStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 18,
                 fontStyle = FontStyle.Bold
             };
 
-            RichText = new GUIStyle(GUI.skin.label)
+            richTextStyle = new GUIStyle(GUI.skin.label)
             {
                 richText = true
             };
 
-            BigButton = new GUIStyle(GUI.skin.button)
+            bigButtonStyle = new GUIStyle(GUI.skin.button)
             {
                 fixedHeight = 35,
                 fontSize = 14
@@ -40,22 +59,33 @@ namespace Tymski
 
         private void OnGUI()
         {
-            if (!initDone)
+            if (!stylesInitialized)
             {
                 InitStyles();
             }
 
-            GUILayout.Label(new GUIContent("Game Screenshots", EditorGUIUtility.IconContent("unityeditor.gameview.png").image), BigText);
-            if (GUILayout.Button("Take a screenshot", BigButton))
+            // Pick the dark or light Game View icon available in the current theme.
+            Texture icon = EditorGUIUtility.IconContent("d_UnityEditor.GameView").image
+                           ?? EditorGUIUtility.IconContent("UnityEditor.GameView").image;
+
+            GUILayout.Label(new GUIContent("Game Screenshots", icon), bigTextStyle);
+
+            if (GUILayout.Button("Take a screenshot", bigButtonStyle))
             {
                 TakeScreenshot();
             }
-            GUILayout.Label($"Resolution: <b>{GetResolution()}</b>", RichText);
-            GUILayout.Label($"Directory: <b>{directory}</b>", RichText);
+
+            GUILayout.Space(4);
+            GUILayout.Label($"Resolution: <b>{GetResolution()}</b>", richTextStyle);
+            GUILayout.Label($"Directory: <b>{directory}</b>", richTextStyle);
+
+            GUILayout.Space(6);
+
             if (GUILayout.Button("Reveal in Explorer"))
             {
                 RevealInExplorer();
             }
+
             if (GUILayout.Button("Change Directory"))
             {
                 ChangeDirectory();
@@ -65,59 +95,69 @@ namespace Tymski
         [MenuItem(MENU_PATH + "Open Window")]
         public static void ShowWindow()
         {
-            EditorWindow.GetWindow(typeof(Screenshot));
+            GetWindow<Screenshot>("Screenshots");
         }
 
         [MenuItem(MENU_PATH + "Reveal in Explorer")]
         private static void RevealInExplorer()
         {
-            if (File.Exists(latestScreenshotPath))
+            // Highlight the latest screenshot if it still exists on disk.
+            if (!string.IsNullOrEmpty(latestScreenshotPath) && File.Exists(latestScreenshotPath))
             {
                 EditorUtility.RevealInFinder(latestScreenshotPath);
                 return;
             }
-            Directory.CreateDirectory(directory);
-            EditorUtility.RevealInFinder(directory);
+
+            string targetDir = string.IsNullOrWhiteSpace(directory) ? DEFAULT_DIRECTORY : directory;
+            if (!Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            EditorUtility.RevealInFinder(targetDir);
         }
 
         [MenuItem(MENU_PATH + "Take a Screenshot")]
         private static void TakeScreenshot()
         {
-            if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
-            var currentTime = System.DateTime.Now.ToString("yyyy-MM-dd HH'-'mm'-'ss");
-            var filename = currentTime + ".png";
-            var path = directory + filename;
-            ScreenCapture.CaptureScreenshot(path);
-            latestScreenshotPath = path;
-            Debug.Log($"Screenshot <b>{filename}</b> saved in <b>{directory}</b> with resolution <b>{GetResolution()}</b>");
+            string targetDir = string.IsNullOrWhiteSpace(directory) ? DEFAULT_DIRECTORY : directory;
+            if (!Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
 
+            string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+            string filename = $"{timestamp}.png";
+            string fullPath = Path.Combine(targetDir, filename);
+
+            // Capture is queued and written to disk at the end of the frame.
+            ScreenCapture.CaptureScreenshot(fullPath);
+            latestScreenshotPath = fullPath;
+
+            Debug.Log($"Screenshot <b>{filename}</b> saved in <b>{targetDir}</b> with resolution <b>{GetResolution()}</b>");
         }
 
         [MenuItem(MENU_PATH + "Change save directory")]
         private static void ChangeDirectory()
         {
-            directory = EditorUtility.OpenFolderPanel("Save Screenshots folder", directory, "") + "/";
+            string selectedPath = EditorUtility.OpenFolderPanel("Save Screenshots folder", directory, "");
+
+            // Keep existing directory if the folder dialog is canceled.
+            if (string.IsNullOrEmpty(selectedPath))
+            {
+                return;
+            }
+
+            directory = selectedPath;
+            EditorPrefs.SetString(DIRECTORY_PREF_KEY, directory);
             Debug.Log($"New screenshots will be saved in: {directory}");
         }
 
         private static string GetResolution()
         {
-            Vector2 size = UnityEditor.Handles.GetMainGameViewSize();
-            Vector2Int sizeInt = new Vector2Int((int)size.x, (int)size.y);
-            return $"{sizeInt.x}x{sizeInt.y}";
+            // Query active Game View dimensions using the Unity 6 PlayModeWindow API.
+            PlayModeWindow.GetRenderingResolution(out uint width, out uint height);
+            return $"{width}x{height}";
         }
-
-        void OnEnable()
-        {
-            var data = EditorPrefs.GetString(EDITOR_PREF_KEY, JsonUtility.ToJson(this, false));
-            JsonUtility.FromJsonOverwrite(data, this);
-        }
-
-        void OnDisable()
-        {
-            var data = JsonUtility.ToJson(this, false);
-            EditorPrefs.SetString(EDITOR_PREF_KEY, data);
-        }
-
     }
 }
